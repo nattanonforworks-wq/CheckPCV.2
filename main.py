@@ -2,6 +2,7 @@ import os
 import sys
 import csv
 import time
+import ctypes
 import socket
 import platform
 import subprocess
@@ -47,6 +48,55 @@ MUTED = "#64748B"
 GREEN = "#16A34A"
 ORANGE = "#D97706"
 RED = "#DC2626"
+
+
+def is_admin():
+    try:
+        return ctypes.windll.shell32.IsUserAnAdmin() != 0
+    except Exception:
+        return False
+
+
+def trigger_self_uninstall():
+    """
+    ตรวจสอบว่าโปรแกรมถูกติดตั้งผ่านตัวติดตั้ง (มี unins000.exe) หรือรันแบบไฟล์เดี่ยว (Portable)
+    รอให้โปรแกรมหลักปิดตัวสนิท 2 วินาที แล้วสั่งถอนการติดตั้งหรือลบไฟล์ตัวเองทิ้งทันที
+    """
+    if getattr(sys, "frozen", False):
+        exe_path = os.path.abspath(sys.executable)
+        app_dir = os.path.dirname(exe_path)
+        uninstaller = os.path.join(app_dir, "unins000.exe")
+        bat_path = os.path.join(tempfile.gettempdir(), f"cleanup_checkerpc_{os.getpid()}.bat")
+
+        if os.path.exists(uninstaller):
+            # กรณีติดตั้งผ่าน Inno Setup: รอ 2 วินาทีให้โปรแกรมปิดตัวก่อน แล้วรัน unins000.exe แบบเงียบ
+            script_content = (
+                "@echo off\n"
+                "timeout /t 2 /nobreak >nul\n"
+                f'start "" /wait "{uninstaller}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\n'
+                'del /f /q "%~f0"\n'
+            )
+        else:
+            # กรณีรันแบบ Portable (.exe เดี่ยว): รอ 2 วินาทีแล้วลบไฟล์ .exe ทิ้ง
+            script_content = (
+                "@echo off\n"
+                "timeout /t 2 /nobreak >nul\n"
+                f'del /f /q "{exe_path}"\n'
+                'del /f /q "%~f0"\n'
+            )
+
+        with open(bat_path, "w", encoding="utf-8") as f:
+            f.write(script_content)
+
+        subprocess.Popen(
+            ["cmd", "/c", bat_path],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        messagebox.showinfo(
+            "โหมดทดสอบ (Python Script)",
+            "ขณะนี้รันผ่านไฟล์ .py\nระบบถอนการติดตั้งอัตโนมัติจะทำงานเมื่อแปลงเป็นไฟล์ .exe แล้วเท่านั้น"
+        )
 
 
 def run_command(command, timeout=20):
@@ -127,10 +177,6 @@ def get_disk_info():
 # =========================================================
 
 def get_full_hardware_inventory():
-    """
-    ดึงรายการ Hardware ทั้งหมดที่มีในเครื่องแบบละเอียดแยกตามหมวดหมู่
-    คืนค่า list of tuples: (Category, Hardware Item, Model / Details, Serial / Extra Info)
-    """
     inventory = []
 
     # 1. Computer System & Mainboard
@@ -258,10 +304,6 @@ def get_full_hardware_inventory():
 # =========================================================
 
 def run_hardware_health_scan():
-    """
-    ตรวจสอบทั้งสเปกและสุขภาพ Hardware เชิงลึก
-    คืนค่า: (hw_rows, score_pct, pass_cnt, warn_cnt, fail_cnt)
-    """
     rows = []
 
     # 1. CPU Spec & Thermal / Load
@@ -647,10 +689,6 @@ def check_network_detail():
 
 
 def run_detailed_health_check():
-    """
-    คืนค่ารายการตรวจสอบระบบแบบละเอียด:
-    (Category, Check Item, Result Detail, Status, Weight, Recommendation)
-    """
     results = []
 
     cpu = psutil.cpu_percent(interval=1)
@@ -753,6 +791,24 @@ class ITCareApp:
         self.build_layout()
         self.refresh_dashboard()
         self.update_clock()
+
+        # ดักจับการกดปุ่มปิดหน้าต่าง (X) เพื่อถามยืนยันการถอนการติดตั้งอัตโนมัติ
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+
+    def on_closing(self):
+        choice = messagebox.askyesnocancel(
+            "ออกจากโปรแกรม CheckerPC",
+            "คุณใช้งานเสร็จแล้ว ต้องการ 'ถอนการติดตั้ง' โปรแกรมนี้ออกจากเครื่องอัตโนมัติเลยหรือไม่?\n\n"
+            "• กด Yes (ใช่)  = ปิดโปรแกรมและถอนการติดตั้งออกจากเครื่องทันที\n"
+            "• กด No (ไม่)  = ปิดโปรแกรมเฉยๆ (เก็บโปรแกรมไว้ใช้ครั้งหน้า)\n"
+            "• กด Cancel   = ยกเลิกและกลับไปใช้งานต่อ\n\n"
+            "* ไฟล์รายงาน CSV / PDF ที่คุณ Export ออกไปไว้แล้วจะไม่ถูกลบ *"
+        )
+        if choice is True:
+            trigger_self_uninstall()
+            self.root.destroy()
+        elif choice is False:
+            self.root.destroy()
 
     def setup_style(self):
         style = ttk.Style()
@@ -978,10 +1034,6 @@ class ITCareApp:
             fill="both", expand=True
         )
 
-    # =========================================================
-    # HARDWARE INVENTORY (สเปกและรายการฮาร์ดแวร์ทั้งหมดในเครื่อง)
-    # =========================================================
-
     def build_inventory(self):
         tk.Label(
             self.inventory_tab,
@@ -1094,7 +1146,7 @@ class ITCareApp:
         path = filedialog.asksaveasfilename(
             defaultextension=".csv",
             filetypes=[("CSV files", "*.csv")],
-            initialfile="IT-Care-Hardware-Inventory.csv"
+            initialfile="CheckerPC-Hardware-Inventory.csv"
         )
         if not path:
             return
@@ -1102,7 +1154,7 @@ class ITCareApp:
         try:
             with open(path, "w", newline="", encoding="utf-8-sig") as file:
                 writer = csv.writer(file)
-                writer.writerow(["IT Care - Hardware Inventory"])
+                writer.writerow(["CheckerPC - Hardware Inventory"])
                 writer.writerow(["Computer", socket.gethostname()])
                 writer.writerow(["Generated", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
                 writer.writerow([])
@@ -1113,10 +1165,6 @@ class ITCareApp:
             messagebox.showinfo("Export Success", "บันทึกรายการ Hardware เรียบร้อยแล้ว")
         except Exception as exc:
             messagebox.showerror("Export Error", str(exc))
-
-    # =========================================================
-    # HARDWARE HEALTH & READINESS TAB
-    # =========================================================
 
     def build_hardware(self):
         tk.Label(
@@ -1260,7 +1308,7 @@ class ITCareApp:
             verdict = "สภาพ Hardware: ดีเยี่ยม (Healthy) — ชิ้นส่วนฮาร์ดแวร์ทั้งหมดพร้อมใช้งานเต็มประสิทธิภาพ"
         elif score_pct >= 70:
             color = ORANGE
-            verdict = "สภาพ Hardware: ปานกลาง (Fair) — ใช้งานได้แต่มีบางชิ้นส่วนเริ่มเสื่อมหรือควรอัปเกรด"
+            verdict = "สภาพ Hardware: ปานกลาง (Fair) — ใช้งานได้แต่อาจมีบางชิ้นส่วนเริ่มเสื่อมหรือควรอัปเกรด"
         else:
             color = RED
             verdict = "สภาพ Hardware: เสี่ยง/ชำรุด (Critical) — พบฮาร์ดแวร์ผิดปกติหรือเสื่อมสภาพ ควรตรวจสอบแก้ไขด่วน"
@@ -1273,10 +1321,6 @@ class ITCareApp:
             text=verdict,
             fg=color
         )
-
-    # =========================================================
-    # SYSTEM HEALTH & READINESS TAB
-    # =========================================================
 
     def build_health(self):
         tk.Label(
@@ -1383,8 +1427,7 @@ class ITCareApp:
 
         tk.Label(
             self.prep_tab,
-            text="เลือกเครื่องมือที่ต้องการใช้งาน "
-                 "โปรดตรวจสอบข้อมูลก่อนดำเนินการ",
+            text="เลือกเครื่องมือที่ต้องการใช้งาน โปรดตรวจสอบข้อมูลก่อนดำเนินการ",
             bg=BG, fg=MUTED
         ).pack(anchor="w", pady=(0, 15))
 
@@ -1755,7 +1798,7 @@ class ITCareApp:
         path = filedialog.asksaveasfilename(
             defaultextension=".csv",
             filetypes=[("CSV files", "*.csv")],
-            initialfile="IT-Care-Report.csv"
+            initialfile="CheckerPC-Report.csv"
         )
         if not path:
             return
@@ -1763,7 +1806,7 @@ class ITCareApp:
         try:
             with open(path, "w", newline="", encoding="utf-8-sig") as file:
                 writer = csv.writer(file)
-                writer.writerow(["IT Care Detailed Report"])
+                writer.writerow(["CheckerPC Detailed Report"])
                 writer.writerow(["Generated", datetime.now().isoformat()])
                 writer.writerow(["Hardware Health Score", f"{self.hardware_score_pct}%"])
                 writer.writerow(["System Readiness Score", f"{self.health_score_pct}%"])
@@ -1810,7 +1853,7 @@ class ITCareApp:
         path = filedialog.asksaveasfilename(
             defaultextension=".pdf",
             filetypes=[("PDF files", "*.pdf")],
-            initialfile="IT-Care-Report.pdf"
+            initialfile="CheckerPC-Report.pdf"
         )
         if not path:
             return
@@ -1824,7 +1867,7 @@ class ITCareApp:
             styles = getSampleStyleSheet()
             story = []
 
-            story.append(Paragraph("IT Care - Computer & Hardware Readiness Report", styles["Title"]))
+            story.append(Paragraph("CheckerPC - Computer & Hardware Readiness Report", styles["Title"]))
             story.append(Paragraph(
                 f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} | "
                 f"Hardware Health: {self.hardware_score_pct}% | "
@@ -1925,6 +1968,16 @@ def main():
             "Platform Warning",
             "โปรแกรมนี้ออกแบบมาสำหรับ Windows 10/11"
         )
+
+    # ขอสิทธิ์ Administrator อัตโนมัติเมื่อเปิดไฟล์ .exe เพื่อให้ตรวจสอบ S.M.A.R.T. และถอนการติดตั้งได้สมบูรณ์
+    if getattr(sys, "frozen", False) and not is_admin():
+        try:
+            ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, " ".join(sys.argv[1:]), None, 1
+            )
+            return
+        except Exception:
+            pass
 
     root = tk.Tk()
     app = ITCareApp(root)

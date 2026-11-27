@@ -10,7 +10,9 @@ if not exist ".venv\Scripts\python.exe" (
 
 call ".venv\Scripts\activate.bat"
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name IT-Care main.py
+REM เพิ่ม --uac-admin เพื่อบังคับขอสิทธิ์ Administrator ทุกครั้งที่เปิดโปรแกรม
+REM หมายเหตุ: หากไฟล์โค้ดของคุณชื่อ main_2.py ให้แก้คำว่า main.py ท้ายบรรทัดเป็น main_2.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name IT-Care main.py
 
 if errorlevel 1 (
     echo.
